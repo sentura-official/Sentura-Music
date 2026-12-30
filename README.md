@@ -4,7 +4,7 @@
 
 ## Сборка
 
-Скачайте [Sentura-Music-3.0.2-clean.zip](./Sentura-Music-3.0.2-clean.zip), распакуйте архив и откройте папку `Sentura-Music`. Запустите `Build-Windows.cmd`. Для сборки нужны Node.js 20+ x64 с npm, Rust stable MSVC с Cargo, Visual Studio Build Tools с C++ и Windows SDK, WebView2 и подключение к сети. Установщик появится в `src-tauri/target/release/bundle/nsis`.
+Скачайте [Sentura-Music-3.0.2.zip](./Sentura-Music-3.0.2.zip), распакуйте архив и откройте папку `Sentura-Music`. Запустите `Build-Windows.cmd`. Для сборки нужны Node.js 20+ x64 с npm, Rust stable MSVC с Cargo, Visual Studio Build Tools с C++ и Windows SDK, WebView2 и подключение к сети. Установщик появится в `src-tauri/target/release/bundle/nsis`.
 
 SHA-256 архива проекта
 
