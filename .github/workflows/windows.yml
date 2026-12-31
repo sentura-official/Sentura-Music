@@ -5,7 +5,6 @@ on:
     branches: [main]
     paths:
       - 'Sentura-Music-*.zip'
-      - '.github/workflows/windows.yml'
 permissions:
   contents: read
 concurrency:
@@ -65,7 +64,7 @@ jobs:
       - name: Build NSIS
         working-directory: Sentura-Music
         run: npm run tauri -- build --bundles nsis
-      - name: Test installation and generate manifest
+      - name: Test installation, visible desktop and API
         working-directory: Sentura-Music
         shell: pwsh
         env:
@@ -73,7 +72,7 @@ jobs:
         run: |
           $setup = @(Get-ChildItem src-tauri/target/release/bundle/nsis -Filter '*.exe')
           if ($setup.Count -ne 1) { throw 'Expected one NSIS installer' }
-          $dest = Join-Path $env:RUNNER_TEMP SenturaTest
+          $dest = Join-Path $env:RUNNER_TEMP 'Sentura Music Test'
           $p = Start-Process -FilePath $setup[0].FullName -ArgumentList "/S /D=$dest" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw 'Silent install failed' }
           foreach ($file in 'sentura-music.exe','_up_/resources/node.exe','_up_/resources/backend/dist/server.js','_up_/resources/frontend/index.html') {
@@ -81,6 +80,30 @@ jobs:
           }
           $cfg = Get-Content "$dest/_up_/resources/backend/data/settings.json" -Raw
           if ($cfg.Trim() -ne '{}') { throw 'Nonempty user settings' }
+          $env:PORT = '4110'
+          $app = Start-Process -FilePath "$dest\sentura-music.exe" -WorkingDirectory $dest -PassThru
+          try {
+            $ready = $false
+            for ($n=0; $n -lt 55; $n++) {
+              Start-Sleep -Seconds 1
+              $app.Refresh()
+              if ($app.HasExited) { throw "App exited: $($app.ExitCode)" }
+              if ($n % 5 -eq 0) { Write-Host "Waiting for desktop: $($app.MainWindowTitle)" }
+              try { $health = Invoke-RestMethod 'http://127.0.0.1:4110/api/desktop-health' -TimeoutSec 1 } catch { continue }
+              if ($health.ready -eq $true -and $health.version -eq $env:VERSION -and $health.pid -eq $app.Id) { $ready=$true; break }
+            }
+            if (!$ready) { throw 'No confirmation from the visible desktop home page' }
+            Start-Sleep -Seconds 4
+            $app.Refresh()
+            if ($app.HasExited) { throw 'Desktop exited after loading' }
+            $status = Invoke-WebRequest 'http://127.0.0.1:4110/api/state' -TimeoutSec 3
+            if ($status.StatusCode -ne 200) { throw 'State unavailable' }
+            Write-Host "PASS: installed desktop $env:VERSION, visible native window, home page, API and process lifetime"
+          } finally {
+            $log = "$env:APPDATA\Sentura Music\data\backend.log"
+            if (Test-Path $log) { Get-Content $log | Where-Object { $_ -match 'Error|Cannot find|ERR_|EACCES|ENOENT|Node.js|\[startup\]|at node:internal' } | Select-Object -Last 20 }
+            if (!$app.HasExited) { taskkill /PID $app.Id /T /F | Out-Null }
+          }
           New-Item out -ItemType Directory | Out-Null
           Copy-Item $setup[0].FullName "out/Sentura-$env:VERSION-Setup.exe"
           Set-Location out
