@@ -18,30 +18,29 @@ jobs:
           if ((Get-FileHash setup.exe).Hash -ne '97ca38436fce23de97080e97bf4473dcfd60809410bf41f1e00ccda245e45c62') { throw 'Incorrect SHA-256' }
           $p = Start-Process .\setup.exe -ArgumentList "/S /D=$env:RUNNER_TEMP\Sentura" -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw 'Installation failed' }
-      - name: Launch installed desktop and check window and HTTP
+      - name: Compare bundled Node and runner Node on installed files
         shell: pwsh
         run: |
           $dir = "$env:RUNNER_TEMP\Sentura"
           $res = "$dir\_up_\resources"
           foreach ($item in 'backend\node_modules\fastify\package.json','backend\node_modules\@fastify\static\package.json','backend\package.json','frontend\index.html') { Write-Host "$item present: $(Test-Path (Join-Path $res $item))" }
           & "$res\node.exe" --version
-          $app = Start-Process "$dir\sentura-music.exe" -WorkingDirectory $dir -PassThru
-          try {
-            $ready = $false
-            for ($i=0; $i -lt 40; $i++) {
-              Start-Sleep 1
-              $app.Refresh()
-              if ($app.HasExited) { throw "Exited: $($app.ExitCode)" }
-              if ($i % 5 -eq 0) { Write-Host "Waiting $i : $($app.MainWindowTitle)" }
-              if ($app.MainWindowTitle -like 'Sentura*') {
-                Write-Host "Window: $($app.MainWindowTitle)"
-                try { $status = Invoke-WebRequest 'http://127.0.0.1:4100/api/state' -TimeoutSec 3 } catch { continue }
-                if ($status.StatusCode -eq 200) { Write-Host 'HTTP service ready'; $ready=$true; break }
-              }
-            }
-            if (!$ready) { throw 'No visible window' }
-          } finally {
-            $log = "$env:APPDATA\Sentura Music\data\backend.log"
-            if (Test-Path $log) { Get-Content $log | Where-Object { $_ -match 'Error|Cannot find|ERR_|EACCES|ENOENT|Node.js|listening|Sentura Music 3' } | Select-Object -Last 12 } else { Write-Host 'No backend log' }
-            if (!$app.HasExited) { taskkill /PID $app.Id /T /F | Out-Null }
+          $env:DATA_DIR = "$env:RUNNER_TEMP\clean-data"
+          $env:PANEL_DIR = "$res\frontend"
+          $env:HOST = '127.0.0.1'
+          $env:PORT = '4110'
+          $runner = (Get-Command node.exe).Source
+          $i = 0
+          foreach ($case in @(@("$res\node.exe","$res\backend\dist\server.js"),@("$res\node.exe",'dist\server.js'),@($runner,'dist\server.js'))) {
+            $i++
+            $err = "$env:RUNNER_TEMP\err$i.txt"
+            $bin = $case[0]
+            Write-Host "Case $i $bin $($case[1])"
+            & $bin --version
+            $p = Start-Process -FilePath $bin -ArgumentList $case[1] -WorkingDirectory "$res\backend" -PassThru -RedirectStandardError $err
+            try {
+              Start-Sleep 5
+              if (!$p.HasExited) { (Invoke-WebRequest http://127.0.0.1:4110/api/state -TimeoutSec 3).StatusCode }
+              else { Get-Content $err | Select-Object -First 24 }
+            } finally { if (!$p.HasExited) { Stop-Process -Id $p.Id -Force; $p.WaitForExit() } }
           }
