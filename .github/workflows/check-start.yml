@@ -1,0 +1,45 @@
+name: Check published 3.2.0 startup
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/check-start.yml']
+permissions:
+  contents: read
+jobs:
+  startup:
+    runs-on: windows-2022
+    timeout-minutes: 6
+    steps:
+      - name: Install original verified release
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://github.com/sentura-official/Sentura-Music/releases/download/v3.2.0/Sentura-3.2.0-Setup.exe' -OutFile setup.exe
+          if ((Get-FileHash setup.exe).Hash -ne '97ca38436fce23de97080e97bf4473dcfd60809410bf41f1e00ccda245e45c62') { throw 'Incorrect SHA-256' }
+          $p = Start-Process .\setup.exe -ArgumentList "/S /D=$env:RUNNER_TEMP\Sentura" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw 'Installation failed' }
+      - name: Launch installed desktop and check window and HTTP
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\Sentura"
+          $res = "$dir\_up_\resources"
+          foreach ($item in 'backend\node_modules\fastify\package.json','backend\node_modules\@fastify\static\package.json','backend\package.json','frontend\index.html') { Write-Host "$item present: $(Test-Path (Join-Path $res $item))" }
+          & "$res\node.exe" --version
+          $app = Start-Process "$dir\sentura-music.exe" -WorkingDirectory $dir -PassThru
+          try {
+            for ($i=0; $i -lt 40; $i++) {
+              Start-Sleep 1
+              $app.Refresh()
+              if ($app.HasExited) { throw "Exited: $($app.ExitCode)" }
+              if ($app.MainWindowHandle -ne 0) {
+                Write-Host "Window: $($app.MainWindowTitle)"
+                $status = Invoke-WebRequest 'http://127.0.0.1:4100/api/state' -TimeoutSec 3
+                if ($status.StatusCode -eq 200) { Write-Host 'HTTP service ready'; break }
+              }
+            }
+            if ($app.MainWindowHandle -eq 0) { throw 'No visible window' }
+          } finally {
+            $log = "$env:APPDATA\Sentura Music\data\backend.log"
+            if (Test-Path $log) { Get-Content $log | Where-Object { $_ -match 'Error|Cannot find|ERR_|EACCES|ENOENT|Node.js' } | Select-Object -Last 12 } else { Write-Host 'No backend log' }
+            if (!$app.HasExited) { taskkill /PID $app.Id /T /F | Out-Null }
+          }
