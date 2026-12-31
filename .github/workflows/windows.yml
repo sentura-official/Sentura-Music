@@ -1,0 +1,118 @@
+name: Sentura Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'Sentura-Music-*.zip'
+      - '.github/workflows/windows.yml'
+permissions:
+  contents: read
+concurrency:
+  group: sentura-windows
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 55
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          architecture: x64
+      - id: source
+        name: Select highest version and validate sources
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem -File | Where-Object { $_.Name -cmatch '^Sentura-Music-([0-9]+\.[0-9]+\.[0-9]+)\.zip$' } | Sort-Object { [version]($_.BaseName.Substring(14)) } -Descending | Select-Object -First 1
+          if (!$zip) { throw 'No source archive' }
+          $v = $zip.BaseName.Substring(14)
+          if ([version]$v -lt [version]'3.2.0') { throw 'Expected 3.2.0 or newer' }
+          if ($v -eq '3.2.0' -and (Get-FileHash $zip.FullName).Hash -ne '31a53abc3e9d415fd051fe08014b6f61cf336cb7e04e4205dd3c7dd701007b0d') { throw 'Unexpected 3.2.0 source hash' }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath .
+          Set-Location Sentura-Music
+          if ((Get-Content package.json -Raw | ConvertFrom-Json).version -ne $v -or (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version -ne $v) { throw 'Version mismatch' }
+          node verify.cjs --prepare
+      - name: Install locked dependencies and test service
+        working-directory: Sentura-Music
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm ci --omit=dev --prefix resources/backend
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node verify.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --check resources/frontend/assets/inapp-player.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --check resources/backend/dist/server.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test resources/backend/dist/balance.test.js resources/backend/dist/playlist.test.js resources/backend/dist/queue.test.js resources/backend/dist/twitch.test.js
+      - name: Test Windows shell
+        working-directory: Sentura-Music
+        shell: pwsh
+        run: |
+          rustup default stable-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --release --locked --manifest-path src-tauri/Cargo.toml
+      - name: Build NSIS
+        working-directory: Sentura-Music
+        run: npm run tauri -- build --bundles nsis
+      - name: Test installation and generate manifest
+        working-directory: Sentura-Music
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          $setup = @(Get-ChildItem src-tauri/target/release/bundle/nsis -Filter '*.exe')
+          if ($setup.Count -ne 1) { throw 'Expected one NSIS installer' }
+          $dest = Join-Path $env:RUNNER_TEMP SenturaTest
+          $p = Start-Process -FilePath $setup[0].FullName -ArgumentList "/S /D=$dest" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'Silent install failed' }
+          foreach ($file in 'sentura-music.exe','_up_/resources/node.exe','_up_/resources/backend/dist/server.js','_up_/resources/frontend/index.html') {
+            if (!(Test-Path (Join-Path $dest $file))) { throw "Missing $file" }
+          }
+          $cfg = Get-Content "$dest/_up_/resources/backend/data/settings.json" -Raw
+          if ($cfg.Trim() -ne '{}') { throw 'Nonempty user settings' }
+          New-Item out -ItemType Directory | Out-Null
+          Copy-Item $setup[0].FullName "out/Sentura-$env:VERSION-Setup.exe"
+          Set-Location out
+          python ../Release.py $env:VERSION 0.0.0 "Sentura Music $env:VERSION Windows x64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: Sentura-Music/out/
+          if-no-files-found: error
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+      - name: Verify and publish a new stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          file="Sentura-$VERSION-Setup.exe"
+          sha=$(sha256sum "$file" | cut -d' ' -f1)
+          jq -e --arg v "$VERSION" --arg name "$file" --arg sha "$sha" --argjson size "$(stat -c %s "$file")" '.version==$v and .product=="Sentura Music" and .platform=="win-x64" and (.files|length)==1 and .files[0].name==$name and .files[0].sha256==$sha and .files[0].bytes==$size' Sentura-release.json
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "v$VERSION exists. Keeping original assets."
+            exit 0
+          fi
+          gh release create "v$VERSION" "$file" Sentura-release.json --target "$GITHUB_SHA" --title "Sentura Music $VERSION · Windows x64" --notes "Скачайте $file и закройте Sentura через трей перед установкой. Установщик не подписан. SHA-256: $sha"
