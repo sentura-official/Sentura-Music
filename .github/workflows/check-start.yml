@@ -27,19 +27,21 @@ jobs:
           & "$res\node.exe" --version
           $app = Start-Process "$dir\sentura-music.exe" -WorkingDirectory $dir -PassThru
           try {
+            $ready = $false
             for ($i=0; $i -lt 40; $i++) {
               Start-Sleep 1
               $app.Refresh()
               if ($app.HasExited) { throw "Exited: $($app.ExitCode)" }
-              if ($app.MainWindowHandle -ne 0) {
+              if ($i % 5 -eq 0) { Write-Host "Waiting $i : $($app.MainWindowTitle)" }
+              if ($app.MainWindowTitle -like 'Sentura*') {
                 Write-Host "Window: $($app.MainWindowTitle)"
-                $status = Invoke-WebRequest 'http://127.0.0.1:4100/api/state' -TimeoutSec 3
-                if ($status.StatusCode -eq 200) { Write-Host 'HTTP service ready'; break }
+                try { $status = Invoke-WebRequest 'http://127.0.0.1:4100/api/state' -TimeoutSec 3 } catch { continue }
+                if ($status.StatusCode -eq 200) { Write-Host 'HTTP service ready'; $ready=$true; break }
               }
             }
-            if ($app.MainWindowHandle -eq 0) { throw 'No visible window' }
+            if (!$ready) { throw 'No visible window' }
           } finally {
             $log = "$env:APPDATA\Sentura Music\data\backend.log"
-            if (Test-Path $log) { Get-Content $log | Where-Object { $_ -match 'Error|Cannot find|ERR_|EACCES|ENOENT|Node.js' } | Select-Object -Last 12 } else { Write-Host 'No backend log' }
+            if (Test-Path $log) { Get-Content $log | Where-Object { $_ -match 'Error|Cannot find|ERR_|EACCES|ENOENT|Node.js|listening|Sentura Music 3' } | Select-Object -Last 12 } else { Write-Host 'No backend log' }
             if (!$app.HasExited) { taskkill /PID $app.Id /T /F | Out-Null }
           }
